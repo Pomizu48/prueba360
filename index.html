@@ -32,13 +32,15 @@ small{color:var(--mu)}li small{display:block}
 #exit,#setb{position:absolute;top:calc(env(safe-area-inset-top) + 10px);width:auto;background:#000a;padding:10px 16px}#exit{left:16px}#setb{left:104px}
 #go{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 20px);width:auto;background:#1f8f3a;color:#fff;font-size:22px;padding:18px;letter-spacing:.06em}
 #cmsg{position:absolute;left:16px;right:16px;bottom:120px;text-align:center}
-#pmsg{text-align:center;margin-top:16vh;font-size:20px}
+#q{position:absolute;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom) + 100px);display:flex;flex-direction:column;gap:6px}
+#q button{margin:0;padding:10px 14px;background:#000c;font-size:15px;text-align:left}
+#q .ok{background:#1f8f3a}#q .er{background:#8f2a1f}
 video.v{width:100%;max-height:62vh;background:#000;border-radius:14px}
 </style>
 </head>
 <body>
 <main id="home" class="screen">
-  <h1>Cabina 360 <small>v6</small></h1>
+  <h1>Cabina 360 <small>v8</small></h1>
   <div class="tabs"><button data-t="next">Próximamente</button><button data-t="live">En curso</button><button data-t="done">Completado</button></div>
   <ul id="list"></ul>
   <button class="p" id="new">+ Nuevo evento</button>
@@ -61,6 +63,7 @@ video.v{width:100%;max-height:62vh;background:#000;border-radius:14px}
 <section id="panel" class="screen" hidden>
   <h2 id="pn"></h2>
   <p><small id="psum"></small></p>
+  <p><small id="qs"></small></p>
   <div class="stat"><div><b id="nv">0</b>videos guardados</div><div><b id="ns">0</b>ya compartidos</div></div>
   <button class="p" id="toRec">Siguiente: grabar</button>
   <button id="toGal">Galería del evento</button>
@@ -72,20 +75,18 @@ video.v{width:100%;max-height:62vh;background:#000;border-radius:14px}
 
 <section id="rec" class="screen" hidden>
   <video id="cam" muted playsinline autoplay></video>
-  <div id="cdn" hidden></div><div id="tm" hidden>0.0</div><p id="cmsg"></p>
+  <div id="cdn" hidden></div><div id="tm" hidden>0.0</div><p id="cmsg"></p><div id="q"></div>
   <button id="exit">Salir</button>
   <button id="setb">Ajustes</button>
   <button id="go">GRABAR</button>
 </section>
 
-<section id="proc" class="screen" hidden><p id="pmsg"></p></section>
-
 <section id="prev" class="screen" hidden>
-  <h2>Resultado</h2>
+  <h2 id="ptitle">Resultado</h2>
   <video id="pv" class="v" playsinline controls loop autoplay muted></video>
-  <button class="p" id="psave">Guardar</button>
-  <button id="pshare">Guardar y compartir</button>
-  <button class="g" id="pdisc">Descartar</button>
+  <button class="p" id="pshare">Compartir</button>
+  <button id="pback2">Volver a grabar</button>
+  <button class="g" id="pdel" style="color:#ff6b6b">Borrar este video</button>
 </section>
 
 <section id="gal" class="screen" hidden>
@@ -101,13 +102,25 @@ video.v{width:100%;max-height:62vh;background:#000;border-radius:14px}
 <script>
 const $=id=>document.getElementById(id),sleep=ms=>new Promise(r=>setTimeout(r,ms)),mb=b=>(b/1048576).toFixed(1)+' MB';
 const ld=()=>{try{return JSON.parse(localStorage.getItem('c360')||'[]')}catch(e){return[]}};
-let evs=ld(),cur=null,tab='next',stream=null,fin=null,busy=false;
+let evs=ld(),cur=null,tab='next',stream=null,busy=false,jobs=[],working=false,holds=0,curJob=null,pj=null,pvUrl=null;
 const save=()=>{try{localStorage.setItem('c360',JSON.stringify(evs))}catch(e){}};
-const S=['home','form','panel','rec','proc','prev','gal'],show=id=>S.forEach(s=>$(s).hidden=s!==id);
+const S=['home','form','panel','rec','prev','gal'],show=id=>S.forEach(s=>$(s).hidden=s!==id);
 
 // Almacén de videos (IndexedDB)
-const db=new Promise((ok,no)=>{const r=indexedDB.open('c360',1);r.onupgradeneeded=()=>r.result.createObjectStore('v',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
-const tx=async(m,f)=>{const d=await db;return new Promise((ok,no)=>{const t=d.transaction('v',m),q=f(t.objectStore('v'));t.oncomplete=()=>ok(q&&q.result);t.onerror=()=>no(t.error)})};
+let _db=null;
+const openDB=()=>_db||(_db=new Promise((ok,no)=>{
+  const r=indexedDB.open('c360',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('v',{keyPath:'id'});
+  r.onsuccess=()=>{const d=r.result;d.onclose=d.onversionchange=()=>{_db=null};ok(d)};
+  r.onerror=()=>{_db=null;no(r.error)};
+}));
+const tx=async(m,f,again=true)=>{
+  try{
+    const d=await openDB();
+    return await new Promise((ok,no)=>{const t=d.transaction('v',m),q=f(t.objectStore('v'));t.oncomplete=()=>ok(q&&q.result);t.onerror=t.onabort=()=>no(t.error||new Error('Operación cancelada'))});
+  }catch(e){if(again){_db=null;return tx(m,f,false)}throw e}
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)_db=null});
 const putV=v=>tx('readwrite',s=>s.put(v)),getV=id=>tx('readonly',s=>s.get(id)),delV=id=>tx('readwrite',s=>s.delete(id));
 
 // Eventos
@@ -122,6 +135,7 @@ function panel(){
   show('panel');$('pn').textContent=cur.name;$('nv').textContent=cur.videos.length;$('ns').textContent=cur.videos.filter(v=>v.sent).length;
   $('psum').textContent=(CN[cur.cam]||'Trasera')+' · calidad '+(QN[cur.q]||cur.q)+' · '+cur.dur+' s · cuenta regresiva '+cur.cd+' s';
   $('closeEv').textContent=cur.st==='done'?'Reabrir evento':'Cerrar evento';
+  renderQ();
 }
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{tab=b.dataset.t;home()});
 $('fu').innerHTML=Array.from({length:9},(_,i)=>{const v=2+i/2;return '<option value="'+v+'">'+v+' segundos</option>'}).join('');
@@ -151,6 +165,7 @@ $('closeEv').onclick=()=>{
   if(confirm('¿Cerrar este evento?')){cur.st='done';save();tab='done';home()}
 };
 $('delEv').onclick=async()=>{
+  if(jobs.some(j=>j.ev===cur&&(j.state==='wait'||j.state==='work'))){alert('Espera a que terminen de exportarse los videos de este evento.');return}
   const pend=cur.videos.filter(v=>!v.sent).length;
   if(!confirm('¿Eliminar "'+cur.name+'"?\n\nSe borrarán también sus '+cur.videos.length+' videos guardados en la app'+(pend?' (hay '+pend+' sin compartir)':'')+'. No se puede deshacer.'))return;
   for(const v of cur.videos){try{await delV(v.id)}catch(e){}}
@@ -174,76 +189,153 @@ async function startCam(){
   $('cam').srcObject=stream;await $('cam').play();
 }
 async function toRec(){
-  show('rec');$('go').disabled=true;$('cmsg').textContent='';
+  show('rec');renderQ();$('go').disabled=true;$('cmsg').textContent='';
   try{await startCam();$('go').disabled=false}catch(e){$('cmsg').textContent='No se pudo abrir la cámara: '+e.message}
 }
 $('exit').onclick=()=>{if(busy)return;stopCam();panel()};
 $('go').onclick=async()=>{
-  if(busy)return;busy=true;$('go').disabled=true;
+  if(busy||!stream)return;busy=true;$('go').disabled=true;
+  let held=false;
   try{
     for(let i=cur.cd;i>0;i--){$('cdn').textContent=i;$('cdn').hidden=false;await sleep(1000)}
     $('cdn').hidden=true;
-    // Los fotogramas se toman directo de la cámara mientras se graba (sin volver a cargar un clip)
+    // Los fotogramas se toman directo de la cámara; la exportación en curso se pausa mientras se graba
     const cam=$('cam'),cap=document.createElement('canvas');cap.width=cam.videoWidth;cap.height=cam.videoHeight;
     const cc=cap.getContext('2d'),fr=[],ts=[];let on=true;
     const f=()=>{if(!on)return;ts.push(performance.now());cc.drawImage(cam,0,0);fr.push(new Promise(r=>cap.toBlob(r,'image/jpeg',.9)));cam.requestVideoFrameCallback(f)};
+    hold();held=true;
     cam.requestVideoFrameCallback(f);
     const t0=performance.now();$('tm').hidden=false;
     const iv=setInterval(()=>$('tm').textContent=((performance.now()-t0)/1000).toFixed(1),100);
     await sleep(cur.dur*1000);on=false;clearInterval(iv);$('tm').hidden=true;
-    show('proc');$('pmsg').textContent='Preparando el video...';
-    fin=await boom(fr,ts);stopCam();
-    $('pv').src=URL.createObjectURL(fin);show('prev');
-  }catch(e){alert('Error: '+e.message);stopCam();panel()}
-  busy=false;
+    release();held=false;
+    enqueue(fr,ts);
+  }catch(e){if(held)release();$('cdn').hidden=true;$('tm').hidden=true;alert('Error: '+e.message)}
+  busy=false;$('go').disabled=!stream;
 };
 
+// Cola de exportación: un video a la vez, en segundo plano, mientras se sigue grabando
+function enqueue(fr,ts){
+  const n=cur.videos.length+jobs.filter(j=>j.ev===cur&&(j.state==='wait'||j.state==='work')).length+1;
+  jobs.push({id:Date.now(),label:'Video '+n,ev:cur,fr,ts,state:'wait',pct:0,shift:0,p0:0});
+  renderQ();pump();
+}
+async function pump(){
+  if(working)return;working=true;
+  for(const j of jobs){
+    if(j.state!=='wait')continue;
+    j.state='work';renderQ();
+    try{
+      const blob=await boom(j),v={id:j.id,t:new Date().toISOString(),size:blob.size};
+      try{await putV({id:j.id,blob});j.ev.videos.push(v);save()}catch(e){j.blob=blob;j.unsaved=true}
+      j.vid=v;j.state='ready';
+    }catch(e){j.state='error';j.err=e.message}
+    j.fr=j.ts=null;renderQ();
+  }
+  working=false;
+}
+function renderQ(){
+  const q=$('q'),vis=jobs.filter(j=>j.state!=='gone'&&!(j.state==='ready'&&j.seen)).slice(-4);
+  jobs.forEach(j=>{if(j.el&&!vis.includes(j)){j.el.remove();j.el=null}});
+  vis.forEach(j=>{
+    if(!j.el){j.el=document.createElement('button');q.append(j.el)}
+    const b=j.el;
+    if(j.state==='wait'){b.className='';b.textContent=j.label+' · en espera';b.onclick=null}
+    else if(j.state==='work'){b.className='';b.textContent=j.label+' · exportando '+j.pct+'%'+(holds>0?' (en pausa)':'');b.onclick=null}
+    else if(j.state==='ready'){b.className='ok';b.textContent='▶ '+j.label+' listo'+(j.unsaved?' (sin guardar)':'');b.onclick=()=>openPrev(j)}
+    else{b.className='er';b.textContent=j.label+' falló: '+(j.err||'error')+' (quitar)';b.onclick=()=>{j.state='gone';renderQ()}}
+  });
+  const act=jobs.filter(j=>j.state==='wait'||j.state==='work').length;
+  $('qs').textContent=act?'Exportando '+act+' video'+(act>1?'s':'')+' en segundo plano…':'';
+}
+// Pausa de la exportación (al grabar o si la app pasa a segundo plano) sin dejar huecos en el video
+function hold(){
+  if(holds++===0&&curJob&&curJob.rec&&curJob.rec.state==='recording'){curJob.rec.pause();curJob.p0=performance.now()}
+  renderQ();
+}
+function release(){
+  if(holds>0)holds--;
+  if(holds===0&&curJob&&curJob.p0){curJob.shift+=performance.now()-curJob.p0;curJob.p0=0;curJob.rec.resume()}
+  renderQ();
+}
+document.addEventListener('visibilitychange',()=>document.hidden?hold():release());
+
 // Boomerang: cámara lenta a la mitad de velocidad, ida y vuelta, 1080x1920 a 30 fps
-async function boom(fr,ts){
-  const n=fr.length;if(n<2)throw new Error('Se capturaron muy pocos fotogramas ('+n+')');
+async function boom(j){
+  const fr=j.fr,ts=j.ts,n=fr.length;
+  if(n<2)throw new Error('Se capturaron muy pocos fotogramas ('+n+')');
   const arr=await Promise.all(fr);if(arr.some(b=>!b))throw new Error('No se pudieron preparar los fotogramas');
   const b0=await createImageBitmap(arr[0]),SW=b0.width,SH=b0.height;
   const [W,H]=SW>SH?[1920,1080]:[1080,1920],cv=$('cv');cv.width=W;cv.height=H;
   const ctx=cv.getContext('2d');ctx.imageSmoothingQuality='high';ctx.drawImage(b0,0,0,W,H);b0.close();
-  const mime=pickMime(),rec=new MediaRecorder(cv.captureStream(30),{mimeType:mime||undefined,videoBitsPerSecond:cur.q*1e6}),ch=[];
+  const mime=pickMime(),rec=new MediaRecorder(cv.captureStream(30),{mimeType:mime||undefined,videoBitsPerSecond:j.ev.q*1e6}),ch=[];
   rec.ondataavailable=e=>e.data&&e.data.size&&ch.push(e.data);const stopped=new Promise(r=>rec.onstop=r);
   const rel=ts.map(t=>(t-ts[0])*2),ida=rel[n-1],blend=n/(ida/1000)<22;
   const dec={},gb=i=>dec[i]||(dec[i]=createImageBitmap(arr[i]));
   const prune=i=>{for(const k in dec)if(Math.abs(k-i)>6){dec[k].then(b=>b.close&&b.close());delete dec[k]}};
   const idx=t=>{let lo=0,hi=n-1;while(hi-lo>1){const m=(lo+hi)>>1;if(rel[m]<=t)lo=m;else hi=m}return lo};
   const ST=1000/30,M=Math.floor(ida/ST);
-  rec.start();const tR=performance.now()+100;
-  for(let j=0;j<=2*M;j++){
-    const tt=j*ST,fw=tt<=ida,st=fw?tt:Math.max(0,2*ida-tt),i=idx(st),i2=Math.min(i+1,n-1);
-    const a=i2===i||rel[i2]===rel[i]?0:(st-rel[i])/(rel[i2]-rel[i]);
-    for(let q=0;q<=3;q++){const z=i+(fw?q:-q);if(z>=0&&z<n)gb(z)}gb(i2);
-    const b1=await gb(i),b2=blend&&a>.05&&i2!==i?await gb(i2):null;
-    const w=tR+tt-performance.now();if(w>0)await sleep(w);
-    ctx.globalAlpha=1;ctx.drawImage(b1,0,0,W,H);
-    if(b2){ctx.globalAlpha=a;ctx.drawImage(b2,0,0,W,H);ctx.globalAlpha=1}
-    prune(i);
-    if(j%15===0)$('pmsg').textContent='Armando el video... '+Math.round(j/(2*M)*100)+'%';
+  try{
+    while(holds>0)await sleep(40);
+    j.rec=rec;j.shift=0;j.p0=0;curJob=j;
+    rec.start();const tR=performance.now()+100;
+    for(let k=0;k<=2*M;k++){
+      const tt=k*ST,fw=tt<=ida,st=fw?tt:Math.max(0,2*ida-tt),i=idx(st),i2=Math.min(i+1,n-1);
+      const a=i2===i||rel[i2]===rel[i]?0:(st-rel[i])/(rel[i2]-rel[i]);
+      for(let z=0;z<=3;z++){const y=i+(fw?z:-z);if(y>=0&&y<n)gb(y)}gb(i2);
+      const b1=await gb(i),b2=blend&&a>.05&&i2!==i?await gb(i2):null;
+      for(;;){
+        while(holds>0)await sleep(40);
+        const w=tR+j.shift+tt-performance.now();
+        if(w>0)await sleep(Math.min(w,40));else break;
+      }
+      ctx.globalAlpha=1;ctx.drawImage(b1,0,0,W,H);
+      if(b2){ctx.globalAlpha=a;ctx.drawImage(b2,0,0,W,H);ctx.globalAlpha=1}
+      prune(i);
+      j.pct=Math.round(k/(2*M)*100);if(k%10===0)renderQ();
+    }
+    await sleep(150);rec.stop();await stopped;
+    return new Blob(ch,{type:rec.mimeType||mime});
+  }finally{
+    curJob=null;
+    if(rec.state!=='inactive'){try{rec.stop()}catch(e){}}
+    for(const k in dec){dec[k].then(b=>b.close&&b.close())}
   }
-  await sleep(150);rec.stop();await stopped;
-  return new Blob(ch,{type:rec.mimeType||mime});
 }
 
-// Resultado: guardar, compartir, descartar
+// Ver, compartir o borrar un video ya exportado
 const fname=id=>'cabina360-'+id+'.mp4';
 async function share(files,vids){
   try{
-    if(navigator.canShare&&!navigator.canShare({files})){alert('Este navegador no permite compartir estos archivos.');return}
-    await navigator.share({files});vids.forEach(v=>v.sent=true);save();
-  }catch(e){}
+    if(navigator.canShare&&!navigator.canShare({files})){alert('Este navegador no permite compartir estos archivos.');return false}
+    await navigator.share({files});vids.forEach(v=>v.sent=true);save();return true;
+  }catch(e){return false}
 }
-async function saveVid(sh){
-  const id=Date.now(),v={id,t:new Date().toISOString(),size:fin.size};
-  try{await putV({id,blob:fin});cur.videos.push(v);save()}catch(e){alert('No se pudo guardar el video: '+e.message);return}
-  if(sh)await share([new File([fin],fname(id),{type:'video/mp4'})],[v]);
-  fin=null;toRec();
+async function openPrev(j){
+  let blob=j.blob;
+  if(!blob){try{const r=await getV(j.vid.id);blob=r&&r.blob}catch(e){}}
+  if(!blob){alert('No se pudo abrir el video.');return}
+  pj=j;j.pb=blob;j.seen=true;
+  if(pvUrl)URL.revokeObjectURL(pvUrl);
+  pvUrl=URL.createObjectURL(blob);$('pv').src=pvUrl;$('ptitle').textContent=j.label;show('prev');renderQ();
 }
-$('psave').onclick=()=>saveVid(false);$('pshare').onclick=()=>saveVid(true);
-$('pdisc').onclick=()=>{fin=null;toRec()};
+function backToRec(){
+  $('pv').pause();
+  const t=stream&&stream.getVideoTracks()[0];
+  if(t&&t.readyState==='live'){show('rec');$('cam').play().catch(()=>{});$('go').disabled=busy;renderQ()}
+  else toRec();
+}
+$('pshare').onclick=async()=>{
+  const done=await share([new File([pj.pb],fname(pj.vid.id),{type:'video/mp4'})],pj.unsaved?[]:[pj.vid]);
+  if(done)backToRec();
+};
+$('pback2').onclick=backToRec;
+$('pdel').onclick=async()=>{
+  if(!confirm('¿Borrar este video?'))return;
+  try{await delV(pj.vid.id)}catch(e){}
+  pj.ev.videos=pj.ev.videos.filter(x=>x.id!==pj.vid.id);save();pj.state='gone';pj.blob=null;pj.pb=null;
+  backToRec();
+};
 
 // Galería del evento
 function gal(){
